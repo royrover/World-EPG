@@ -54,10 +54,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           [[ "$EPG_DAYS" =~ ^[1-9][0-9]?$ ]] || {
             echo "::error::EPG_DAYS must be an integer between 1 and 99"
             exit 1
           }
+
           [[ "$MAX_CONNECTIONS" =~ ^[1-9][0-9]?$ ]] || {
             echo "::error::MAX_CONNECTIONS must be an integer between 1 and 99"
             exit 1
@@ -114,8 +116,10 @@ jobs:
 
           IFS=',' read -ra SITES <<< "$SITE_LIST"
           ok=0
+
           for site in "${SITES[@]}"; do
             echo "::group::grab $site"
+
             if npm run grab -- \
                 --sites="$site" \
                 --output="../$EPG_OUTPUT_DIR/$site.xml" \
@@ -123,13 +127,17 @@ jobs:
                 --json="../$EPG_OUTPUT_DIR/$site.json" \
                 --days="$EPG_DAYS" \
                 --maxConnections="$MAX_CONNECTIONS"; then
+
               ok=$((ok + 1))
+
             else
               echo "::warning::$site failed, skipped"
+
               rm -f "../$EPG_OUTPUT_DIR/$site.xml" \
                     "../$EPG_OUTPUT_DIR/$site.xml.gz" \
                     "../$EPG_OUTPUT_DIR/$site.json"
             fi
+
             echo "::endgroup::"
           done
 
@@ -138,22 +146,91 @@ jobs:
             exit 1
           fi
 
+      # ตรวจสอบแยกแต่ละ Source เพื่อไม่ให้ Source เดียวทำให้ทั้ง Job ล้ม
       - name: Validate generated EPG files
+        shell: bash
         run: |
-          set -euo pipefail
-          python scripts/validate_epg.py "$EPG_OUTPUT_DIR"
+          set -uo pipefail
+
+          valid=0
+          invalid=0
+
+          echo "Starting isolated EPG validation..."
+
+          shopt -s nullglob
+          XML_FILES=("$EPG_OUTPUT_DIR"/*.xml)
+
+          if [ "${#XML_FILES[@]}" -eq 0 ]; then
+            echo "::error::No XML files found."
+            exit 1
+          fi
+
+          for xml in "${XML_FILES[@]}"; do
+
+            filename=$(basename "$xml")
+            name="${filename%.xml}"
+
+            echo ""
+            echo "::group::Validate $name"
+
+            temp_dir=$(mktemp -d)
+
+            cp "$xml" "$temp_dir/"
+            cp "$EPG_OUTPUT_DIR/$name.xml.gz" "$temp_dir/" 2>/dev/null || true
+            cp "$EPG_OUTPUT_DIR/$name.json" "$temp_dir/" 2>/dev/null || true
+
+            if python scripts/validate_epg.py "$temp_dir"; then
+
+              echo "::notice::$name validation passed."
+              valid=$((valid + 1))
+
+            else
+
+              echo "::warning::$name validation failed. Skipping this source."
+
+              rm -f "$EPG_OUTPUT_DIR/$name.xml" \
+                    "$EPG_OUTPUT_DIR/$name.xml.gz" \
+                    "$EPG_OUTPUT_DIR/$name.json"
+
+              invalid=$((invalid + 1))
+
+            fi
+
+            rm -rf "$temp_dir"
+
+            echo "::endgroup::"
+
+          done
+
+          echo ""
+          echo "======================================"
+          echo "       EPG VALIDATION SUMMARY"
+          echo "======================================"
+          echo "Valid sources   : $valid"
+          echo "Invalid sources : $invalid"
+          echo "======================================"
+
+          if [ "$valid" -eq 0 ]; then
+            echo "::error::No valid EPG sources available for publishing."
+            exit 1
+          fi
+
+          echo "::notice::Validation completed. Publishing $valid valid sources."
 
       - name: Show output sizes
         run: |
           set -euo pipefail
+
           echo "EPG source configurations: ${{ steps.sources.outputs.count }}"
           echo "Requested days: $EPG_DAYS"
           echo "Maximum connections: $MAX_CONNECTIONS"
+
           ls -lh "$EPG_OUTPUT_DIR"/
 
       - name: Preserve generated files for publishing
         run: |
           set -euo pipefail
+
           mkdir -p "$RUNNER_TEMP/world-epg-publish"
           cp "$EPG_OUTPUT_DIR"/* "$RUNNER_TEMP/world-epg-publish/"
 
@@ -191,6 +268,7 @@ jobs:
             echo "- Data branch: \`data\`"
             echo ""
             echo "### Public guide URLs"
+
             for f in "$RUNNER_TEMP"/world-epg-publish/*.xml; do
               [ -e "$f" ] || continue
               n=$(basename "$f" .xml)
